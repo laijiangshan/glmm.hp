@@ -55,38 +55,56 @@ glmm.hp <- function(mod,iv=NULL,type = "adjR2",commonality = FALSE)
 {
   # initial checks发
   if (!inherits(mod, c("merMod","lme","glmmTMB","glm","lm","gam"))) stop("glmm.hp only supports lme, merMod, glmmTMB or glm objects at the moment")
-  if(inherits(mod, "merMod"))
-  {# interaction checks
-  Formu <- strsplit(as.character(mod@call$formula)[3],"")[[1]]
-  if("*"%in%Formu)stop("Please put the interaction term as a new variable (i.e. link variables by colon(:) ) and avoid the asterisk (*) in the original model")
-  varname <- strsplit(strsplit(as.character(mod@call$formula)[3],"(",fixed=T)[[1]][1]," ")[[1]]
-  ivname <- varname[seq(1,length(varname),2)]
+  caller_env <- parent.frame()
+  has_star <- function(expr) {
+    if (!is.call(expr) || !is.symbol(expr[[1]])) {
+      return(FALSE)
+    }
+    op <- as.character(expr[[1]])
+    if (op == "*") {
+      return(TRUE)
+    }
+    if (op %in% c("+", "-", "(", "~")) {
+      return(any(vapply(as.list(expr[-1]), has_star, logical(1))))
+    }
+    FALSE
+  }
+  eval_call_data <- function(model) {
+    call_data <- stats::getCall(model)$data
+    if (is.null(call_data)) {
+      return(NULL)
+    }
+    formula_env <- environment(stats::formula(model))
+    res <- tryCatch(
+      eval(call_data, envir = formula_env),
+      error = function(e) NULL
+    )
+    if (inherits(res, "data.frame")) {
+      return(res)
+    }
+    res_caller <- tryCatch(
+      eval(call_data, envir = caller_env),
+      error = function(e) NULL
+    )
+    if (inherits(res_caller, "data.frame")) {
+      return(res_caller)
+    }
+    NULL
   }
 
-  if(inherits(mod, "lme"))
-  {# interaction checks
-  Formu <- strsplit(as.character(mod$call$fixed)[3],"")[[1]]
-  if("*"%in%Formu)stop("Please put the interaction term as a new variable (i.e. link variables by colon(:)) and  avoid the asterisk (*) in the original model")
-  ivname <- strsplit(as.character(mod$call$fixed)[3]," + ",fixed=T)[[1]]
+  mod_formula <- stats::formula(mod)
+  if (has_star(mod_formula[[3]])) {
+    if (inherits(mod, c("glmmTMB", "glm", "lm"))) {
+      stop("Please put the interaction term as a new variable (i.e. link variables by colon(:)) and  avoid the asterisk (*) and colon(:) in the original model")
+    }
+    stop("Please put the interaction term as a new variable (i.e. link variables by colon(:) ) and avoid the asterisk (*) in the original model")
   }
-
-   if(inherits(mod, "glmmTMB"))
-  {# interaction checks
-  Formu <- strsplit(as.character(mod$call$formula)[3],"")[[1]]
-  if("*"%in%Formu)stop("Please put the interaction term as a new variable (i.e. link variables by colon(:)) and  avoid the asterisk (*) and colon(:) in the original model")
-   varname <- strsplit(strsplit(as.character(mod$call$formula)[3],"(",fixed=T)[[1]][1]," ")[[1]]
-  ivname <- varname[seq(1,length(varname),2)]
-  }
-
-
-    if(inherits(mod, c("glm","lm")))
-  {# interaction checks
-  Formu <- strsplit(as.character(mod$call$formula)[3],"")[[1]]
-  if("*"%in%Formu)stop("Please put the interaction term as a new variable (i.e. link variables by colon(:)) and  avoid the asterisk (*) and colon(:) in the original model")
-  ivname <- attr(mod$terms, "term.labels")
-  }
+  ivname <- attr(stats::terms(mod), "term.labels")
 
  iv.name <- ivname
+ if (is.null(iv) && length(iv.name) < 2) {
+   stop("Analysis not conducted. Insufficient number of predictors.")
+ }
 
   outr2  <- r.squaredGLMM(mod)
   if(inherits(mod, "lm")&!inherits(mod, "glm"))
@@ -103,59 +121,76 @@ glmm.hp <- function(mod,iv=NULL,type = "adjR2",commonality = FALSE)
   {r2type <- 'hierarchical.partitioning'}
   }
   #ifelse(class(mod)=="merMod",dat <- get(as.character(mod@call$data), envir = parent.frame()),dat <- eval(mod$call$data))
-  if(inherits(mod, "merMod"))
-  {dat <- get(as.character(mod@call$data), envir = parent.frame())
-  #if(sum(is.na(dat[,ivname]))>0){dat <- dat[-which(rowSums(is.na(dat[,ivname]))>0),]}
-  #dat <- na.omit(get(as.character(mod@call$data), envir = parent.frame()))
-  if(!inherits(dat, "data.frame")){stop("Please change the name of data object in the original (g)lmm analysis then try again.")}
-  to_del <- paste(paste("-", iv.name, sep= ""), collapse = " ")
-  # reduced formula
-  modnull<- stats::update(stats::formula(mod), paste(". ~ . ", to_del, sep=""))
-  mod_null <-  stats::update(object = mod, formula. = modnull, data = dat)
+  if(inherits(mod, c("merMod", "glmmTMB")))
+  {
+    dat <- eval_call_data(mod)
+    if(!inherits(dat, "data.frame")){stop("Please change the name of data object in the original (g)lmm analysis then try again.")}
+    to_del <- paste(paste("-", iv.name, sep= ""), collapse = " ")
+    # reduced formula
+    modnull <- if (length(iv.name) > 0) stats::update(mod_formula, paste(". ~ . ", to_del, sep="")) else mod_formula
+    mod_null <-  stats::update(object = mod, formula. = modnull, data = dat)
   }
 
   if(inherits(mod, "lme"))
-  {#dat <- eval(mod$call$data)
-  dat <- get(as.character(mod$call$data), envir = parent.frame())
-  mod_null <- stats::update(object = mod,data=dat,fixed=~1)
+  {
+    dat <- eval_call_data(mod)
+    if(!inherits(dat, "data.frame")){stop("Please change the name of data object in the original (g)lmm analysis then try again.")}
+    mod_null <- stats::update(object = mod,data=dat,fixed=~1)
   }
-
 
   if(inherits(mod, c("glm","lm")))
   {
-    #dat <- eval(mod$call$data)
-    dat <- na.omit(mod$model)
+    raw_vars <- all.vars(mod_formula)
+    use_mod_model <- is.data.frame(mod$model) && all(raw_vars %in% names(mod$model))
+    if (use_mod_model) {
+      dat <- na.omit(mod$model)
+    } else {
+      call_data <- eval_call_data(mod)
+      if (!is.null(stats::getCall(mod)$data) && !inherits(call_data, "data.frame")) {
+        stop("Please change the name of data object in the original (g)lmm analysis then try again.")
+      }
+      dat <- stats::get_all_vars(mod_formula, data = call_data)
+      if (inherits(call_data, "data.frame")) {
+        w_vars <- setdiff(intersect(all.vars(mod$call$weights), names(call_data)), names(dat))
+        if (length(w_vars) > 0) {
+          dat <- cbind(dat, call_data[, w_vars, drop = FALSE])
+        }
+        o_vars <- setdiff(intersect(all.vars(mod$call$offset), names(call_data)), names(dat))
+        if (length(o_vars) > 0) {
+          dat <- cbind(dat, call_data[, o_vars, drop = FALSE])
+        }
+      }
+      if (!is.null(mod$call$subset)) {
+        keep <- if (inherits(call_data, "data.frame")) {
+          eval(mod$call$subset, envir = call_data, enclos = environment(mod_formula))
+        } else {
+          eval(mod$call$subset, envir = environment(mod_formula))
+        }
+        if (is.logical(keep)) {
+          dat <- dat[keep & !is.na(keep), , drop = FALSE]
+        } else {
+          dat <- dat[keep, , drop = FALSE]
+        }
+      }
+      dat <- na.omit(dat)
+    }
     if(!inherits(dat, "data.frame")){stop("Please change the name of data object in the original (g)lmm analysis then try again.")}
-    va.set <- ivname
-    Formu <- strsplit(as.character(mod$call$formula)[3],"")[[1]]
-    if(":"%in%Formu){
-      va.set <- ivname[unlist(lapply(strsplit(ivname,""), function(x) !":"%in%x))]}
-
-    extracted <- if (!is.null(mod$offset)) {
-      sub(".*\\((.*)\\).*", "\\1", attr(mod$terms, "variables")[attr(mod$terms, "offset") + 1])
-    } else NULL
-
-    dat <- na.omit(dat[, c(as.character(mod$call$formula)[2], va.set, extracted)])
-
     to_del <- paste(paste("-", iv.name, sep= ""), collapse = " ")
     # reduced formula
-    modnull<- stats::update(stats::formula(mod), paste(". ~ . ", to_del, sep=""))
-    mod_null <-  stats::update(object = mod, formula. = modnull, data = dat)
-  }
-
-  if(inherits(mod, "glmmTMB"))
-  {
-	#dat <-  get(as.character(mod$call$data), envir = parent.frame())dat <- eval(mod$call$data)
-	dat <- eval(mod$call$data)
-    if(!inherits(dat, "data.frame")){stop("Please change the name of data object in the original (g)lmm analysis then try again.")}
-    va.set <- ivname
-    Formu <- strsplit(as.character(mod$call$formula)[3],"")[[1]]
-    if(":"%in%Formu){va.set <- ivname[unlist(lapply(strsplit(ivname,""), function(x) !":"%in%x))]}
-    #dat <- na.omit(dat[,c(as.character(mod$call$formula)[2],va.set)])
-    to_del <- paste(paste("-", iv.name, sep= ""), collapse = " ")
-    # reduced formula
-    modnull<- stats::update(stats::formula(mod), paste(". ~ . ", to_del, sep=""))
-    mod_null <-  stats::update(object = mod, formula. = modnull, data = dat)
+    modnull <- if (length(iv.name) > 0) stats::update(mod_formula, paste(". ~ . ", to_del, sep="")) else mod_formula
+    mod_for_update <- mod
+    if (!is.null(mod_for_update$call$subset)) {
+      mod_for_update$call$subset <- NULL
+    }
+    if (use_mod_model && !is.null(mod$call$weights) && "(weights)" %in% names(dat)) {
+      dat$.glmmhp_weights <- dat[["(weights)"]]
+      mod_for_update$call$weights <- quote(.glmmhp_weights)
+    }
+    if (use_mod_model && !is.null(mod$call$offset) && "(offset)" %in% names(dat)) {
+      dat$.glmmhp_offset <- dat[["(offset)"]]
+      mod_for_update$call$offset <- quote(.glmmhp_offset)
+    }
+    mod_null <- stats::update(object = mod_for_update, formula. = modnull, data = dat)
   }
 
 
